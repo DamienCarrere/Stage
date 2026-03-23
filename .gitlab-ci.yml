@@ -1,0 +1,46 @@
+workflow:
+  rules:
+    - if: $CI_COMMIT_TAG
+
+stages:
+  - build_and_deploy
+
+variables:
+  FLUTTER_VERSION: "3.41.2"
+
+cache:
+  key: ${CI_COMMIT_REF_SLUG}
+  paths:
+    - .pub-cache/
+
+build_and_deploy:
+  image: ghcr.io/cirruslabs/flutter:${FLUTTER_VERSION}
+  stage: build_and_deploy
+  before_script:
+    - FLUTTER_ROOT="$(flutter --version --machine 2>/dev/null | python3 -c "import sys,json; print(json.load(sys.stdin)['flutterRoot'])")"
+    - printf "sdk.dir=%s\nflutter.sdk=%s\n" "${ANDROID_HOME}" "${FLUTTER_ROOT}" > android/local.properties
+    - flutter --version
+    - flutter pub get
+  script:
+    - VERSION=${CI_COMMIT_TAG#v}
+    - echo "Building APK version ${VERSION}..."
+    - flutter build apk --release --target-platform android-arm64 --build-name=$VERSION
+    - mv build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/pulsign-$VERSION.apk
+    - echo "Build completed successfully!"
+    - |
+      DESCRIPTION=$(git tag -l --format='%(contents:subject)' ${CI_COMMIT_TAG})
+      if [ -z "$DESCRIPTION" ]; then
+        DESCRIPTION="Release $VERSION"
+      fi
+      echo "Uploading APK version ${VERSION}..."
+      curl -f -X POST \
+        -H "X-Api-Key: $DEPLOY_API_KEY" \
+        -F "file=@build/app/outputs/flutter-apk/pulsign-$VERSION.apk" \
+        -F "version=$VERSION" \
+        -F "description=$DESCRIPTION" \
+        "https://pulsign.app/api/deploy/app-update"
+      echo "APK uploaded successfully!"
+  artifacts:
+    paths:
+      - build/app/outputs/flutter-apk/pulsign-*.apk
+    expire_in: 1 day
